@@ -1,4 +1,4 @@
-import { passwordBytes } from './pdf-session.js?v=1.5.0'
+import { passwordBytes } from './pdf-session.js?v=1.5.1'
 
 /**
  * password-scanner.js — dictionary attack against a PDF security handler.
