@@ -15,7 +15,7 @@ test('stale unlock results and errors cannot change a reset panel', async () => 
   }
   globalThis.document = {
     activeElement: null, documentElement: element('html'),
-    getElementById: element, querySelectorAll: () => [], addEventListener() {},
+    getElementById: element, querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
   }
   globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {} }) }
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: '', maxTouchPoints: 0 } })

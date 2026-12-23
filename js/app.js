@@ -37,9 +37,14 @@ function validateFile(mimeType, size, fileName = '') {
 }
 
 function validatePdfMagic(bytes) {
-  return bytes.length >= 4 &&
-    bytes[0] === 0x25 && bytes[1] === 0x50 &&
-    bytes[2] === 0x44 && bytes[3] === 0x46
+  // Readers accept a header anywhere in the first 1024 bytes, and some
+  // generators and mail gateways do prepend data.
+  const limit = Math.min(bytes.length - 3, 1024)
+  for (let i = 0; i < limit; i++) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 &&
+        bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46) return true
+  }
+  return false
 }
 
 let fileLoadSerial = 0
@@ -70,6 +75,7 @@ const lockedAlgo        = document.getElementById('locked-algo')
 const unlockForm        = document.getElementById('unlock-form')
 const unlockPassword    = document.getElementById('unlock-password')
 const unlockBtn         = document.getElementById('unlock-btn')
+const unlockButtonHTML  = unlockBtn.innerHTML
 const unlockError       = document.getElementById('unlock-error')
 const unlockErrorText   = document.getElementById('unlock-error-text')
 const changeFileLocked  = document.getElementById('change-file-locked-btn')
@@ -80,6 +86,7 @@ const ownerLockedPills     = document.getElementById('owner-locked-pills')
 const ownerUnlockForm      = document.getElementById('owner-unlock-form')
 const ownerUnlockPassword  = document.getElementById('owner-unlock-password')
 const ownerUnlockBtn       = document.getElementById('owner-unlock-btn')
+const ownerUnlockButtonHTML = ownerUnlockBtn.innerHTML
 const ownerUnlockError     = document.getElementById('owner-unlock-error')
 const changeFileOwnerLocked = document.getElementById('change-file-owner-locked-btn')
 const readyFilename     = document.getElementById('ready-filename')
@@ -93,6 +100,7 @@ const ownerConfirmField = document.getElementById('owner-confirm-field')
 const ownerMatchIndicator = document.getElementById('owner-match-indicator')
 const userPwWarning     = document.getElementById('user-pw-warning')
 const ownerPwWarning    = document.getElementById('owner-pw-warning')
+const passwordRequired  = document.getElementById('password-required-error')
 const ENCRYPTION_ALGO   = 'AES-256'
 const strengthBar       = document.getElementById('strength-bar')
 const strengthSegments  = document.querySelectorAll('#strength-segments .segment')
@@ -106,6 +114,8 @@ const permModify        = document.getElementById('perm-modify')
 const permAnnotate      = document.getElementById('perm-annotate')
 const permFill          = document.getElementById('perm-fill')
 const permAssemble      = document.getElementById('perm-assemble')
+const permissionToggles = [permPrint, permCopy, permModify, permAnnotate, permFill, permAssemble]
+const permissionsOwnerNote = document.getElementById('permissions-owner-note')
 const removeMetadata    = document.getElementById('remove-metadata')
 const protectionForm    = document.getElementById('protection-form')
 const protectBtn        = document.getElementById('protect-btn')
@@ -192,6 +202,8 @@ function updateScanListButtons(mode, listKey) {
   const btn100k = isOwner ? ownerScanBtn100k : scanBtn100k
   btn10k.classList.toggle('active', listKey === '10k')
   btn100k.classList.toggle('active', listKey === '100k')
+  btn10k.setAttribute('aria-pressed', String(listKey === '10k'))
+  btn100k.setAttribute('aria-pressed', String(listKey === '100k'))
 }
 
 /**
@@ -207,6 +219,7 @@ async function startScan(mode) {
   const panel   = isOwner ? ownerScanPanel       : scanPanel
   const label   = isOwner ? ownerScanLabel       : scanLabel
   const fill    = isOwner ? ownerScanFill        : scanFill
+  const track   = document.getElementById(isOwner ? 'owner-scan-track' : 'scan-track')
   const counter = isOwner ? ownerScanCounter     : scanCounter
   const found   = isOwner ? ownerScanFoundBanner : scanFoundBanner
   const foundPw = isOwner ? ownerScanFoundPw     : scanFoundPw
@@ -233,6 +246,7 @@ async function startScan(mode) {
   found.hidden = true
   nf.hidden    = true
   fill.style.width = '0%'
+  track.setAttribute('aria-valuenow', '0')
   counter.textContent = `0 / ${total.toLocaleString()}`
   label.textContent = 'Scanning…'
   label.classList.add('scanning')
@@ -246,6 +260,7 @@ async function startScan(mode) {
     onProgress(tried, tot) {
       const pct = (tried / tot) * 100
       fill.style.width = `${pct.toFixed(1)}%`
+      track.setAttribute('aria-valuenow', String(Math.round(pct)))
       counter.textContent = `${tried.toLocaleString()} / ${tot.toLocaleString()}`
     },
 
@@ -395,9 +410,9 @@ function renderEncryptionBadge() {
 // reset or new file must restore the action buttons itself.
 function resetActionControls() {
   unlockBtn.disabled = false
-  unlockBtn.textContent = 'Unlock'
+  unlockBtn.innerHTML = unlockButtonHTML
   ownerUnlockBtn.disabled = false
-  ownerUnlockBtn.textContent = 'Unlock'
+  ownerUnlockBtn.innerHTML = ownerUnlockButtonHTML
   ownerUnlockInFlight = false
   protectBtn.disabled = false
   protectBtn.innerHTML = protectButtonHTML
@@ -425,6 +440,8 @@ function resetToIdle() {
   customListStatus.forEach(status => { status.hidden = true; status.textContent = '' })
   customListInput.value = ''
   removeMetadata.checked = true
+  // Restrictions chosen for one file must not silently carry over to the next.
+  permissionToggles.forEach(toggle => { toggle.checked = true })
   updateScanListButtons('locked', '10k')
   updateScanListButtons('owner-locked', '10k')
   if (state.blobUrl) { URL.revokeObjectURL(state.blobUrl); state.blobUrl = null }
@@ -448,6 +465,8 @@ function resetToIdle() {
   ownerMatchIndicator.hidden = true
   userPwWarning.hidden = true
   ownerPwWarning.hidden = true
+  passwordRequired.hidden = true
+  updatePermissionsNote()
   transition('idle')
 }
 
@@ -489,20 +508,29 @@ async function saveBytes(bytes, filename) {
   const size = formatFileSize(blob.size)
 
   if ('showSaveFilePicker' in window) {
+    let handle = null
     try {
-      const handle = await window.showSaveFilePicker({
+      handle = await window.showSaveFilePicker({
         suggestedName: filename,
         types: [{ description: 'PDF files', accept: { 'application/pdf': ['.pdf'] } }],
       })
-      const writable = await handle.createWritable()
-      await writable.write(blob)
-      await writable.close()
-      return { filename: handle.name, size, usedPicker: true }
     } catch (err) {
       // User cancelled the save dialog — do not force a download
       if (err.name === 'AbortError') return null
       console.warn('showSaveFilePicker failed, falling back to download:', err)
-      // API failure — fall through to traditional download
+      // Picker unavailable — fall through to traditional download
+    }
+    if (handle) {
+      // Once a location is chosen, a failed write is reported instead of
+      // dropping a copy (possibly unprotected) in the downloads folder.
+      try {
+        const writable = await handle.createWritable()
+        await writable.write(blob)
+        await writable.close()
+      } catch (err) {
+        throw new Error(`could not write "${handle.name}" to the chosen location (${err.message})`, { cause: err })
+      }
+      return { filename: handle.name, size, usedPicker: true }
     }
   }
 
@@ -693,7 +721,7 @@ async function attemptUnlock(password) {
   } finally {
     if (serial === fileLoadSerial) {
       unlockBtn.disabled = false
-      unlockBtn.textContent = 'Unlock'
+      unlockBtn.innerHTML = unlockButtonHTML
     }
   }
 }
@@ -702,7 +730,7 @@ unlockForm.addEventListener('submit', e => {
   e.preventDefault()
   if (state.current !== 'locked' || !state.pdfBytes) return
   if (unlockBtn.disabled) return  // guard against double-submit while a prior unlock is in flight
-  const pw = unlockPassword.value.trim()
+  const pw = unlockPassword.value
   if (!pw) { unlockPassword.focus(); return }
   attemptUnlock(pw)
 })
@@ -743,7 +771,7 @@ async function attemptOwnerUnlock(password) {
     if (serial === fileLoadSerial) {
       ownerUnlockInFlight = false
       ownerUnlockBtn.disabled = false
-      ownerUnlockBtn.textContent = 'Unlock'
+      ownerUnlockBtn.innerHTML = ownerUnlockButtonHTML
     }
   }
 }
@@ -751,7 +779,7 @@ async function attemptOwnerUnlock(password) {
 ownerUnlockForm.addEventListener('submit', e => {
   e.preventDefault()
   if (state.current !== 'owner-locked' || !state.pdfBytes) return
-  const pw = ownerUnlockPassword.value.trim()
+  const pw = ownerUnlockPassword.value
   if (!pw) { ownerUnlockPassword.focus(); return }
   attemptOwnerUnlock(pw)
 })
@@ -822,10 +850,11 @@ let _commonPwLoading = false
 /**
  * Trigger a lazy load of the common-password list (first call only),
  * then show/hide the warning element based on whether the password matches.
- * @param {string}      password
+ * @param {string}      rawPassword
  * @param {HTMLElement} warningEl
  */
-function updateCommonPwWarning(password, warningEl) {
+function updateCommonPwWarning(rawPassword, warningEl) {
+  const password = rawPassword.trim()  // rate what protect() encrypts
   // Kick off background fetch on first use — subsequent calls hit the cache
   if (!_commonPwLoading) {
     _commonPwLoading = true
@@ -852,7 +881,8 @@ function updateCommonPwWarning(password, warningEl) {
 // ── Password strength ─────────────────────────────────────────
 const STRENGTH_COLOURS = ['', 'score-1', 'score-2', 'score-3', 'score-4']
 
-function applyStrength(password, bar, segments, hint) {
+function applyStrength(rawPassword, bar, segments, hint) {
+  const password = rawPassword.trim()
   if (!password) {
     bar.hidden = true
     return
@@ -867,7 +897,20 @@ function applyStrength(password, bar, segments, hint) {
   })
 }
 
+// Without a separate owner password, the open password also grants owner
+// access, so anyone who can open the file can ignore its restrictions.
+function updatePermissionsNote() {
+  const userPw  = userPassword.value.trim()
+  const ownerPw = ownerPassword.value.trim()
+  permissionsOwnerNote.hidden = !userPw || (ownerPw !== '' && ownerPw !== userPw) ||
+    permissionToggles.every(toggle => toggle.checked)
+}
+
+permissionToggles.forEach(toggle => toggle.addEventListener('change', updatePermissionsNote))
+
 userPassword.addEventListener('input', () => {
+  passwordRequired.hidden = true
+  updatePermissionsNote()
   applyStrength(userPassword.value, strengthBar, strengthSegments, strengthHint)
   updateMatchIndicator(userPassword, userPasswordConfirm, matchIndicator)
   updateCommonPwWarning(userPassword.value, userPwWarning)
@@ -875,6 +918,8 @@ userPassword.addEventListener('input', () => {
 
 // ── Owner password confirm visibility ────────────────────────
 ownerPassword.addEventListener('input', () => {
+  passwordRequired.hidden = true
+  updatePermissionsNote()
   applyStrength(ownerPassword.value, ownerStrengthBar, ownerStrengthSegs, ownerStrengthHint)
   const hasValue = ownerPassword.value.length > 0
   ownerConfirmField.hidden = !hasValue
@@ -888,15 +933,18 @@ ownerPassword.addEventListener('input', () => {
 
 // ── Password match indicators ─────────────────────────────────
 function updateMatchIndicator(pwField, confirmField, indicator) {
-  const pw      = pwField.value
-  const confirm = confirmField.value
+  // Compare what protect() encrypts: surrounding spaces are removed.
+  const pw      = pwField.value.trim()
+  const confirm = confirmField.value.trim()
   if (!confirm || !pw) {
     indicator.hidden = true
     return
   }
   indicator.hidden = false
   if (pw === confirm) {
-    indicator.textContent = '✓ Passwords match'
+    indicator.textContent = pw === pwField.value
+      ? '✓ Passwords match'
+      : '✓ Passwords match (spaces at the start and end are removed)'
     indicator.className = 'match-indicator match-ok'
   } else {
     indicator.textContent = '✗ Passwords do not match'
@@ -914,6 +962,8 @@ ownerPasswordConfirm.addEventListener('input', () =>
 function getPermissions() {
   return {
     print:     permPrint.checked,
+    // libpdf treats high-quality printing as a separate right that defaults on.
+    printHighQuality: permPrint.checked,
     copy:      permCopy.checked,
     modify:    permModify.checked,
     annotate:  permAnnotate.checked,
@@ -945,6 +995,7 @@ async function applyProtection() {
 
   if (!hasUserPw && !hasOwnerPw) {
     flashError(userPassword)
+    passwordRequired.hidden = false
     userPassword.focus()
     return
   }
@@ -1020,6 +1071,9 @@ async function applyProtection() {
     ownerConfirmField.hidden = true
     matchIndicator.hidden = true
     ownerMatchIndicator.hidden = true
+    userPwWarning.hidden = true
+    ownerPwWarning.hidden = true
+    updatePermissionsNote()
     showSaveResult(result)
   } catch (err) {
     if (serial !== fileLoadSerial) return
@@ -1093,11 +1147,14 @@ async function doRemoveProtection(ownerPw) {
 removeForm.addEventListener('submit', e => {
   e.preventDefault()
   if (confirmRemoveBtn.disabled) return
-  doRemoveProtection(removeOwnerPw.value.trim() || null)
+  doRemoveProtection(removeOwnerPw.value || null)
 })
 
 // ── Theme ─────────────────────────────────────────────────────
+const themeColorMeta = document.querySelector('meta[name="theme-color"]')
+
 function applyTheme(theme) {
+  if (themeColorMeta) themeColorMeta.content = theme === 'dark' ? '#16181c' : '#f3f4f6'
   if (theme === 'dark') {
     document.documentElement.setAttribute('data-theme', 'dark')
   } else {

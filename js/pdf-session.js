@@ -45,10 +45,22 @@ async function loadPreferringOwnerCredentials(bytes, password) {
   return pdf
 }
 
+// Spaces can be part of a password set in another tool, so the exact text is
+// tried first; the trimmed text covers stray spaces from copy and paste.
+async function loadWithSpacingFallback(load, bytes, password) {
+  try {
+    return { pdf: await load(bytes, password), credentials: password }
+  } catch (err) {
+    const trimmed = password.trim()
+    if (!trimmed || trimmed === password) throw err
+    return { pdf: await load(bytes, trimmed), credentials: trimmed }
+  }
+}
+
 export class PDFSession {
   #bytes       // Uint8Array — original file bytes, never exposed or mutated
   #pdf         // authenticated PDF instance
-  #credentials // trimmed password used to open (null for unprotected)
+  #credentials // password that opened the file (null for unprotected)
 
   constructor(bytes, pdf, credentials = null) {
     this.#bytes = bytes
@@ -63,9 +75,9 @@ export class PDFSession {
 
   static async loadWithCredentials(bytes, password) {
     if (!password) throw new Error('Password is required')
-    const trimmed = password.trim()
-    const pdf = await loadPreferringOwnerCredentials(bytes, trimmed)
-    return new PDFSession(bytes, pdf, trimmed)
+    const { pdf, credentials } =
+      await loadWithSpacingFallback(loadPreferringOwnerCredentials, bytes, password)
+    return new PDFSession(bytes, pdf, credentials)
   }
 
   get isEncrypted() { return this.#pdf.isEncrypted }
@@ -97,9 +109,9 @@ export class PDFSession {
 
   async removeProtection(ownerPassword = null, removeMetadata = false) {
     if (!this.isEncrypted) throw new Error('Document is not protected')
-    const trimmed = ownerPassword?.trim() ?? ''
-    if (trimmed) {
-      const pdf = await loadWithOwnerCredentials(this.#bytes, trimmed)
+    if (ownerPassword?.trim()) {
+      const { pdf } =
+        await loadWithSpacingFallback(loadWithOwnerCredentials, this.#bytes, ownerPassword)
       const meta = pdf.getMetadata()
       pdf.removeProtection()
       if (removeMetadata) stripMetadata(pdf)

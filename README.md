@@ -17,6 +17,7 @@ Live at [pdfprotect.me](https://pdfprotect.me)
 
 - **PDF Protection**: Apply password-based protection to unprotected or already-opened PDF documents
 - **PDF Unlocking**: Open password-protected PDFs in the browser when the correct password is provided
+- **Exact Passwords**: Existing passwords are tried exactly as typed, including spaces at the start or end, then without them. New passwords have those spaces removed
 - **Protection Removal**: Remove password protection and download an unencrypted copy when owner-level access is available
 - **Metadata Removal**: The enabled-by-default privacy switch clears the PDF Info dictionary and catalog XMP metadata when saving protected or unlocked copies
 - **Privacy-First**: No server uploads, no accounts, and no background processing outside the browser
@@ -27,7 +28,7 @@ Live at [pdfprotect.me](https://pdfprotect.me)
 - **Owner Password**: Optionally require a separate owner password for changing permissions or removing protection
 - **Permissions-Only Protection**: Leave the user password blank and use only an owner password to apply viewer-managed restrictions without an open-password prompt
 - **Shared-Password Fallback**: If the owner password is left blank, PDF Protect reuses the user password so the file does not end up with an undisclosed random owner password
-- **Permission Toggles**: Control printing, copying, modification, annotation, form filling, and document assembly
+- **Permission Toggles**: Control printing, copying, modification, annotation, form filling, and document assembly. An inline note warns when the user password also grants owner access, which lets its holder ignore the restrictions
 - **Password Strength Feedback**: Pattern-aware strength indicator plus confirmation checks for user and owner passwords. Common words with predictable additions, sequences, repeats, and dates lower the rating
 - **Common Password Warning**: When setting a new password, the app checks it against a bundled list of 10,000 commonly-known passwords and shows an inline advisory if a match is found - no data leaves the browser
 - **Owner-Password Removal Safeguard**: Prevents user-level sessions from removing protection when owner credentials are required

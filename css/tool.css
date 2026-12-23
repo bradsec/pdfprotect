@@ -206,7 +206,13 @@
   font-size: 0.78rem;
   margin-top: 0.35rem;
   display: block;
-  color: var(--color-amber-1);
+  color: var(--color-amber-text);
+}
+
+.permissions-owner-note {
+  font-size: 0.85rem;
+  margin-bottom: 0.85rem;
+  color: var(--color-amber-text);
 }
 
 .toggle-group.permissions-toggles {

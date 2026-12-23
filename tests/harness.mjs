@@ -29,7 +29,7 @@ export function installDom() {
   }
   globalThis.document = {
     activeElement: null, documentElement: element('html'), body: { appendChild() {}, removeChild() {} },
-    getElementById: element, querySelectorAll: () => [], addEventListener() {},
+    getElementById: element, querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
     createElement: () => makeNode(),
     createElementNS: () => makeNode(),
   }

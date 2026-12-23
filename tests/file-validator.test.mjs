@@ -20,9 +20,12 @@ function validateFile(mimeType, size, fileName = '') {
 }
 
 function validatePdfMagic(bytes) {
-  return bytes.length >= 4 &&
-    bytes[0] === 0x25 && bytes[1] === 0x50 &&
-    bytes[2] === 0x44 && bytes[3] === 0x46
+  const limit = Math.min(bytes.length - 3, 1024)
+  for (let i = 0; i < limit; i++) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 &&
+        bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46) return true
+  }
+  return false
 }
 
 function assert(description, condition) {
@@ -62,5 +65,10 @@ assert('empty buffer rejected',
   !validatePdfMagic(new Uint8Array([])))
 assert('3-byte buffer rejected',
   !validatePdfMagic(new Uint8Array([0x25, 0x50, 0x44])))
+
+assert('accepts a PDF header preceded by other bytes',
+  validatePdfMagic(new Uint8Array([0x0a, 0x0a, 0x25, 0x50, 0x44, 0x46])))
+assert('rejects a PDF header past the first 1024 bytes',
+  !validatePdfMagic(new Uint8Array([...new Array(1024).fill(0x0a), 0x25, 0x50, 0x44, 0x46])))
 
 console.log('\nAll tests passed.')
