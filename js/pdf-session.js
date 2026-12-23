@@ -1,4 +1,4 @@
-import { PDF } from './vendor/libpdf-core.js?v=1.3.15'
+import { PDF } from './vendor/libpdf-core.js?v=1.4.0'
 
 const textEncoder = new TextEncoder()
 
