@@ -1,17 +1,20 @@
+import { passwordBytes } from './pdf-session.js?v=1.4.0'
+
 /**
  * password-scanner.js — dictionary attack against a PDF security handler.
  *
  * Iterates a local word list calling the synchronous
  * securityHandler.authenticateWithString() (or tryOwnerPassword() for
- * owner-only scans) and yields control to the browser every CHUNK
- * iterations so the UI stays responsive and cancellation is instant.
+ * owner-only scans) and yields control to the browser every YIELD_MS so the UI
+ * stays responsive and cancellable. A count would not do: one AES-256 check
+ * takes milliseconds, one RC4 check a fraction of that.
  *
  * Uses a generation counter (#gen) so that when a new scan supersedes an
  * old one, any pending callbacks from the old scan's last yield are silently
  * dropped — preventing the "jumping counter" race condition.
  */
 
-const CHUNK = 150  // passwords per event-loop tick
+const YIELD_MS = 16  // longest run of checks per event-loop tick
 const MAX_CUSTOM_BYTES = 5 * 1024 * 1024
 const MAX_CUSTOM_CANDIDATES = 100000
 
@@ -147,7 +150,7 @@ export class PasswordScanner {
       if (gen !== this.#gen) { this.#running = false; return }  // cancelled while fetching list
 
       const total = passwords.length
-      const enc = new TextEncoder()
+      let lastYield = performance.now()
 
       for (let i = 0; i < total; i++) {
         if (gen !== this.#gen) return  // superseded
@@ -156,14 +159,16 @@ export class PasswordScanner {
         let result
 
         try {
+          const [utf8, legacy] = passwordBytes(pw, securityHandler.revision)
           if (ownerOnly) {
-            result = securityHandler.tryOwnerPassword(enc.encode(pw))
+            result = securityHandler.tryOwnerPassword(utf8)
+            if (legacy && !result?.isOwner) result = securityHandler.tryOwnerPassword(legacy)
           } else {
             result = securityHandler.authenticateWithString(pw)
+            if (legacy && !result?.authenticated) result = securityHandler.authenticate(legacy)
           }
         } catch {
-          // malformed password or handler error — skip
-          continue
+          // malformed password or handler error: counts as no match
         }
 
         // Owner-only scans must confirm owner authority — a password that
@@ -177,13 +182,13 @@ export class PasswordScanner {
           return
         }
 
-        // Yield to the browser every CHUNK iterations
-        if ((i + 1) % CHUNK === 0 || i === total - 1) {
+        if (performance.now() - lastYield >= YIELD_MS || i === total - 1) {
           onProgress?.(i + 1, total)
           await new Promise(r => setTimeout(r, 0))
           // Critical: check generation AFTER resuming from yield.
           // This is the window where a new scan may have started.
           if (gen !== this.#gen) return
+          lastYield = performance.now()
         }
       }
     } catch (err) {

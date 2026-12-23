@@ -50,5 +50,14 @@ export function chooseFile(element, name, size = 4) {
   element('file-input').listeners.change()
 }
 
+// Polls to a deadline far above any normal run, so a busy machine cannot fail a test.
+export async function waitFor(check, what = 'condition') {
+  const deadline = Date.now() + 30000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out: ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
 export const tick = () => new Promise(setImmediate)
 export function deferred() { let resolve, reject; const promise = new Promise((y, n) => { resolve = y; reject = n }); return { promise, resolve, reject } }

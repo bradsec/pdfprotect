@@ -47,7 +47,9 @@ function validatePdfMagic(bytes) {
   return false
 }
 
-let fileLoadSerial = 0
+let fileLoadSerial = 0      // changes when the loaded file changes
+let fileRequestSerial = 0   // changes when a file is chosen; it may still be rejected
+let scanSerial = 0          // changes when a scan is requested or cancelled
 
 // ── State ────────────────────────────────────────────────────
 const state = {
@@ -229,13 +231,16 @@ async function startScan(mode) {
   // and progress bar match what the scanner actually iterates, even if a
   // list's length changes. Falls back gracefully if the list fails to load.
   const serial = fileLoadSerial
+  const scan = ++scanSerial
   let total = 0
   try { total = (await scanner.loadScanList(listKey)).length } catch { /* scan() surfaces the error */ }
   // The await above can outlive the state it was started for: a reset or new
   // file swaps the handler, a rapid 10k/100k toggle supersedes this list
-  // choice, and a successful unlock leaves the locked state entirely.
+  // choice, Cancel withdraws the request, and a successful unlock leaves the
+  // locked state entirely.
   // Bail out rather than scan a discarded PDF or stale list.
   if (serial !== fileLoadSerial ||
+      scan !== scanSerial ||
       handler !== state.securityHandler ||
       listKey !== scanListKey[mode] ||
       state.current !== mode) return
@@ -414,17 +419,28 @@ function resetActionControls() {
   ownerUnlockBtn.disabled = false
   ownerUnlockBtn.innerHTML = ownerUnlockButtonHTML
   ownerUnlockInFlight = false
-  protectBtn.disabled = false
   protectBtn.innerHTML = protectButtonHTML
-  confirmRemoveBtn.disabled = false
   confirmRemoveBtn.textContent = 'Remove'
   operationStatus.textContent = ''
+  setSaveBusy(false)
+}
+
+// Apply and Remove share one lock: both save the same session, and the fields
+// must keep showing the values that were submitted. Text fields become
+// read-only rather than disabled so keyboard focus is not lost.
+function setSaveBusy(busy) {
+  protectBtn.disabled = busy
+  confirmRemoveBtn.disabled = busy
+  for (const field of [userPassword, userPasswordConfirm, ownerPassword,
+    ownerPasswordConfirm, removeOwnerPw]) field.readOnly = busy
+  for (const toggle of [...permissionToggles, removeMetadata]) toggle.disabled = busy
 }
 
 function resetToIdle() {
   scanner.cancel()
   scanner.clearCustomList()
   fileLoadSerial++
+  fileRequestSerial++
   resetActionControls()
   state.session = null
   state.pdfBytes = null
@@ -475,6 +491,7 @@ bindScanListButtons('locked')
 bindScanListButtons('owner-locked')
 
 scanCancelBtn.addEventListener('click', () => {
+  scanSerial++  // also drops a scan still waiting for its word list
   scanner.cancel()
   scanPanel.hidden = true
   scanLabel.classList.remove('scanning')
@@ -483,6 +500,7 @@ scanCancelBtn.addEventListener('click', () => {
 })
 
 ownerScanCancelBtn.addEventListener('click', () => {
+  scanSerial++  // also drops a scan still waiting for its word list
   scanner.cancel()
   ownerScanPanel.hidden = true
   ownerScanLabel.classList.remove('scanning')
@@ -567,27 +585,25 @@ function showSaveResult(result) {
   successBanner.hidden = false
 }
 
+// The current file stays loaded and usable until the new one has been accepted.
 function handleFileSelected(file) {
+  fileInput.value = ''
   const error = validateFile(file?.type ?? '', file?.size ?? 0, file?.name ?? '')
-  if (error) { fileInput.value = ''; showToast(error, { type: 'warning' }); return }
+  if (error) { showToast(error, { type: 'warning' }); return }
 
-  resetToIdle()
-  const serial = fileLoadSerial
+  const request = ++fileRequestSerial
 
   readFileAsArrayBuffer(file).then(buffer => {
-    if (serial !== fileLoadSerial) return
+    if (request !== fileRequestSerial) return
     const bytes = new Uint8Array(buffer)
     if (!validatePdfMagic(bytes)) {
-      fileInput.value = ''
       showToast('Invalid file — content does not appear to be a PDF.', { type: 'error' })
       return
     }
-    state.fileName = file.name
-    loadPDF(bytes)
+    loadPDF(bytes, file.name, request)
   }).catch(err => {
-    if (serial !== fileLoadSerial) return
+    if (request !== fileRequestSerial) return
     showToast(`Failed to read file: ${err.message}`, { type: 'error' })
-    resetToIdle()
   })
 }
 
@@ -646,16 +662,19 @@ function prepareLockedState(bytes, session, protType, userAuthed) {
   state.securityHandler   = session.getSecurityHandler()
 }
 
-async function loadPDF(bytes) {
-  // Capture the load serial so a reset or a newer file selection that occurs
-  // while PDFSession.load is awaiting cannot clobber the current idle/other state.
-  const serial = fileLoadSerial
+async function loadPDF(bytes, fileName, request) {
   try {
     const session = await PDFSession.load(bytes)
-    if (serial !== fileLoadSerial) return
+    // A reset or a newer file selection during the await supersedes this one.
+    if (request !== fileRequestSerial) return
     if (session.isEncrypted && !session.getSecurityHandler()) {
       throw new Error('This PDF uses an encryption method PDFProtect does not support.')
     }
+
+    // Accepted: only now does it replace the current file.
+    resetToIdle()
+    request = fileRequestSerial  // the reset changed it; later errors are still ours
+    state.fileName = fileName
 
     if (session.isEncrypted && !session.isAuthenticated) {
       prepareLockedState(bytes, session, PROT.USER, false)
@@ -676,13 +695,12 @@ async function loadPDF(bytes) {
     state.pdfBytes       = null
     state.securityHandler = null
     state.wasEncrypted   = session.isEncrypted
-    if (session.isEncrypted) state.protectionType ??= PROT.USER
+    // Opened with owner access and no password: nothing is needed to read it.
+    if (session.isEncrypted) state.protectionType = PROT.OWNER
     transition('ready')
   } catch (err) {
-    // A stale rejection must not wipe a newer file that loaded meanwhile
-    if (serial !== fileLoadSerial) return
+    if (request !== fileRequestSerial) return  // superseded, not worth reporting
     showToast(`Failed to load PDF: ${err.message}`, { type: 'error' })
-    resetToIdle()
   }
 }
 
@@ -1036,7 +1054,8 @@ async function applyProtection() {
   }
 
   const originalHTML = protectBtn.innerHTML
-  protectBtn.disabled = true
+  const bannerWasHidden = successBanner.hidden
+  setSaveBusy(true)
   protectBtn.textContent = 'Processing…'
   successBanner.hidden = true
 
@@ -1061,7 +1080,11 @@ async function applyProtection() {
       if (result?.blobUrl) URL.revokeObjectURL(result.blobUrl)
       return
     }
-    if (!result) return
+    if (!result) {
+      // Save dialog cancelled: an earlier saved copy is still available.
+      successBanner.hidden = bannerWasHidden
+      return
+    }
     userPassword.value = ''
     userPasswordConfirm.value = ''
     ownerPassword.value = ''
@@ -1080,7 +1103,7 @@ async function applyProtection() {
     showToast(`Failed to protect PDF: ${err.message}`, { type: 'error' })
   } finally {
     if (serial === fileLoadSerial) {
-      protectBtn.disabled = false
+      setSaveBusy(false)
       protectBtn.innerHTML = originalHTML
       operationStatus.textContent = ''
     }
@@ -1101,9 +1124,11 @@ removeBtn.addEventListener('click', () => {
 
 async function doRemoveProtection(ownerPw) {
   const originalText = confirmRemoveBtn.textContent
-  confirmRemoveBtn.disabled = true
+  const bannerWasHidden = successBanner.hidden
+  setSaveBusy(true)
   confirmRemoveBtn.textContent = 'Removing…'
   removeError.hidden = true
+  successBanner.hidden = true
 
   // Capture before the awaits: Start over during async work resets state
   const session = state.session
@@ -1120,7 +1145,11 @@ async function doRemoveProtection(ownerPw) {
       if (result?.blobUrl) URL.revokeObjectURL(result.blobUrl)
       return
     }
-    if (!result) return
+    if (!result) {
+      // Save dialog cancelled: an earlier saved copy is still available.
+      successBanner.hidden = bannerWasHidden
+      return
+    }
     showSaveResult(result)
     ownerPwRow.hidden = true
     removeOwnerPw.value = ''
@@ -1137,7 +1166,7 @@ async function doRemoveProtection(ownerPw) {
     }
   } finally {
     if (serial === fileLoadSerial) {
-      confirmRemoveBtn.disabled = false
+      setSaveBusy(false)
       confirmRemoveBtn.textContent = originalText
       operationStatus.textContent = ''
     }

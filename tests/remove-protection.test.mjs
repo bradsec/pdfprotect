@@ -54,6 +54,15 @@ async function main() {
   assert('removal without re-entering the shared password yields an unencrypted PDF',
     await canLoadWithoutPassword(blankFieldBytes))
 
+  // libpdf itself would allow this one: the file permits modification.
+  const modifiable = await createProtectedPdf({
+    userPassword: 'open-secret', ownerPassword: 'owner-secret', permissions: { modify: true } })
+  const userSession = await PDFSession.loadWithCredentials(modifiable, 'open-secret')
+  assert('the user password gives no owner access', !userSession.hasOwnerAccess())
+  const refusal = await userSession.removeProtection().then(() => null, err => err.message)
+  assert('user-only access cannot remove protection from a modifiable file',
+    refusal === 'Owner password required to remove protection')
+
   console.log('\nAll tests passed.')
 }
 

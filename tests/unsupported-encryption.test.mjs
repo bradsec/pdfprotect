@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { installDom, importRepo, stubFileReader, chooseFile } from './harness.mjs'
+import { installDom, importRepo, stubFileReader, chooseFile, waitFor } from './harness.mjs'
 
 // Same-length edit keeps xref offsets valid: a Standard R6 dict relabelled with a
 // non-Standard /Filter (e.g. certificate encryption, /Adobe.PubSec). libpdf turns
@@ -21,9 +21,10 @@ test('unsupported security handler is not reported as an incorrect password', as
   const bytes = await unsupportedHandlerPdf(PDF, PDFSession)
   stubFileReader(() => bytes)
   await importRepo('app.js')
+  element('unlock-error').hidden = true  // as in index.html
 
   chooseFile(element, 'cert.pdf', bytes.length)
-  await new Promise(r => setTimeout(r, 50))
+  await waitFor(() => element('toasts').children.length > 0, 'load result')
   const state = element('card').dataset.state
   assert.match(element('toasts').children.at(-1).children[1].textContent, /encryption method PDFProtect does not support/)
 

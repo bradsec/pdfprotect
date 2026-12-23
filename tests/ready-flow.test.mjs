@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chooseFile, importRepo, installDom, stubFileReader } from './harness.mjs'
+import { chooseFile, importRepo, installDom, stubFileReader, waitFor } from './harness.mjs'
 
 const element = installDom()
 const { PDF } = await importRepo('vendor/libpdf-core.js')
@@ -14,11 +14,8 @@ await importRepo('app.js')
 
 const permissions = ['print', 'copy', 'modify', 'annotate', 'fill', 'assemble'].map(name => element(`perm-${name}`))
 const submit = () => element('protection-form').listeners.submit({ preventDefault() {} })
-const waitFor = async check => {
-  for (let i = 0; i < 400 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 5))
-  assert.ok(check(), 'timed out')
-}
 async function load() {
+  element('card').dataset.state = ''  // the previous file stays ready until this one is accepted
   chooseFile(element, 'file.pdf')
   await waitFor(() => element('card').dataset.state === 'ready')
 }
