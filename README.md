@@ -45,7 +45,7 @@ Live at [pdfprotect.me](https://pdfprotect.me)
 - Permissions are best-effort: some PDF viewers ignore them.
 - Files are capped at 50 MB, and large ones can be slow to process.
 - Certificate-based encryption is not supported.
-- A damaged PDF is refused if it appears to contain encrypted data. If its encryption details are lost, as in some incomplete downloads, it opens as unprotected and a saved copy may be unreadable.
+- A damaged PDF is refused if it appears to contain encrypted data. If its encryption details are lost, as in some incomplete downloads, it opens as unprotected with a warning, and a saved copy may be unreadable.
 - A current browser with ES module, File API, and Web Crypto support is required.
 
 ## Development

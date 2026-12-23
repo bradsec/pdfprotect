@@ -180,6 +180,8 @@ export class PDFSession {
     return new PDFSession(bytes, pdf, credentials)
   }
 
+  // True when the file was damaged and libpdf had to rebuild its structure.
+  get wasRepaired() { return this.#pdf.recoveredViaBruteForce === true }
   get isEncrypted() { return this.#pdf.isEncrypted }
   get isAuthenticated() { return this.#pdf.isAuthenticated }
   hasOwnerAccess() { return this.#pdf.hasOwnerAccess() }

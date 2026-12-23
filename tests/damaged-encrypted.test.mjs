@@ -29,8 +29,10 @@ test('an encrypted PDF cut off before its trailer is refused while its dictionar
 
 test('a damaged plain PDF still loads, even when its text mentions encryption', async () => {
   const source = plainPdf({ info: '/Title (The /Encrypt key, /EncryptMetadata true and /Filter /Standard)' })
+  assert.equal((await PDFSession.load(source)).wasRepaired, false)
   for (const damaged of [prepend(source), breakStartXref(source)]) {
     const session = await PDFSession.load(damaged)
+    assert.equal(session.wasRepaired, true)
     assert.equal(session.isEncrypted, false)
     assert.ok((await session.protect({ userPassword: 'x' })).length > 0)
   }

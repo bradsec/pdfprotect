@@ -698,6 +698,9 @@ async function loadPDF(bytes, fileName, request) {
     // Opened with owner access and no password: nothing is needed to read it.
     if (session.isEncrypted) state.protectionType = PROT.OWNER
     transition('ready')
+    if (session.wasRepaired) {
+      showToast('This PDF is damaged and was repaired to open it. Text or details may be missing. Check the saved copy before you delete the original.', { type: 'warning', duration: 15000 })
+    }
   } catch (err) {
     if (request !== fileRequestSerial) return  // superseded, not worth reporting
     showToast(`Failed to load PDF: ${err.message}`, { type: 'error' })

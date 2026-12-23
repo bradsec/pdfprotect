@@ -69,6 +69,43 @@ test('an error after a file is accepted is reported', async () => {
   assert.equal(element('card').dataset.state, 'idle')
 })
 
+test('a repaired file opens with a warning, an intact one without', async () => {
+  await loadFirst()
+  assert.ok(!element('toasts').children.some(toast => /damaged/.test(toast.children[1].textContent)))
+  PDFSession.load = async () => session({ wasRepaired: true })
+  chooseFile(element, 'second.pdf')
+  await settle()
+  assert.equal(element('card').dataset.state, 'ready')
+  assert.match(element('toasts').children.at(-1).children[1].textContent, /damaged and was repaired/)
+})
+
+test('a slow read or a late failure of a superseded file is ignored', async () => {
+  await loadFirst()
+  const readers = []
+  globalThis.FileReader = class { constructor() { readers.push(this) } readAsArrayBuffer() {} }
+  const finish = reader => { reader.result = PDF_BYTES.buffer; reader.onload({ target: reader }) }
+  const loads = []
+  PDFSession.load = () => { const load = deferred(); loads.push(load); return load.promise }
+  chooseFile(element, 'slow.pdf')
+  chooseFile(element, 'unreadable.pdf')
+  chooseFile(element, 'newer.pdf')
+  finish(readers[0])
+  await settle()
+  assert.equal(loads.length, 0, 'the superseded read is not parsed')
+  const shown = element('toasts').children.length
+  readers[1].onerror()
+  await settle()
+  assert.equal(element('toasts').children.length, shown, 'the superseded read error is not reported')
+  finish(readers[2])
+  await settle()
+  chooseFile(element, 'newest.pdf')
+  const before = element('toasts').children.length
+  loads[0].reject(new Error('late'))
+  await settle()
+  assert.equal(element('toasts').children.length, before, 'the superseded failure is not reported')
+  assertFirstKept()
+})
+
 test('a slow replacement is dropped after a newer choice or a reset', async () => {
   await loadFirst()
   const slow = deferred()
