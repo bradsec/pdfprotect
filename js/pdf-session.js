@@ -1,4 +1,4 @@
-import { PDF, PdfArray, PdfDict, PdfRef, PdfStream, PdfString } from './vendor/libpdf-core.js?v=1.4.0'
+import { PDF, PdfArray, PdfDict, PdfRef, PdfStream, PdfString } from './vendor/libpdf-core.js?v=1.5.0'
 
 const textEncoder = new TextEncoder()
 
