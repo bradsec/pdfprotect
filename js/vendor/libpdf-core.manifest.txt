@@ -1,4 +1,4 @@
 package: @libpdf/core
-version: 0.5.3
+version: 0.5.4
 source: npm (scripts/vendor/package-lock.json), bundled with esbuild
-sha256: 29119bddc2e21cae3787becca4cebb89cdff8e76baff5283a584014671e7b3a0
+sha256: 611ec7a0d4778c372bd7eafd99d60e82aabe7d90f859badae067b9139067dc7e

@@ -30677,7 +30677,7 @@ var base64 = /* @__PURE__ */ freeze(() => hasBase64Builtin ? {
 } : base64Fallback);
 
 // node_modules/@libpdf/core/dist/index.mjs
-var version = "0.5.3";
+var version = "0.5.4";
 var PdfArray = class PdfArray2 {
   get type() {
     return "array";
@@ -32750,6 +32750,177 @@ var Matrix = class Matrix2 {
     return `Matrix(${this.a}, ${this.b}, ${this.c}, ${this.d}, ${this.e}, ${this.f})`;
   }
 };
+function normalizeRect(x1, y1, x2, y2) {
+  return [
+    Math.min(x1, x2),
+    Math.min(y1, y2),
+    Math.max(x1, x2),
+    Math.max(y1, y2)
+  ];
+}
+function parseRect(value, resolver) {
+  const arr = value?.type === "ref" && resolver ? resolver(value) : value;
+  if (arr?.type !== "array" || arr.length < 4) return null;
+  const coords = [];
+  for (let i = 0; i < 4; i++) {
+    const item = arr.at(i, resolver);
+    if (item?.type !== "number") return null;
+    coords.push(item.value);
+  }
+  const [x1, y1, x2, y2] = coords;
+  return normalizeRect(x1, y1, x2, y2);
+}
+function intersectRect(a, b) {
+  const llx = Math.max(a[0], b[0]);
+  const lly = Math.max(a[1], b[1]);
+  const urx = Math.min(a[2], b[2]);
+  const ury = Math.min(a[3], b[3]);
+  if (urx <= llx || ury <= lly) return null;
+  return [
+    llx,
+    lly,
+    urx,
+    ury
+  ];
+}
+function rectToBounds(corners) {
+  const [llx, lly, urx, ury] = normalizeRect(...corners);
+  return {
+    x: llx,
+    y: lly,
+    width: urx - llx,
+    height: ury - lly
+  };
+}
+function getAppearanceBBox(appearance, resolve) {
+  return parseRect(appearance.get("BBox", resolve), resolve);
+}
+function getAppearanceMatrix(appearance, resolve) {
+  const arr = appearance.getArray("Matrix", resolve);
+  if (!arr || arr.length < 6) return Matrix.identity();
+  const values = [];
+  for (let i = 0; i < 6; i++) {
+    const item = arr.at(i, resolve);
+    values.push(item?.type === "number" ? item.value : 0);
+  }
+  const [a, b, c, d3, e, f] = values;
+  return new Matrix(a, b, c, d3, e, f);
+}
+function isVisibleAppearance(appearance, resolve) {
+  const bbox = getAppearanceBBox(appearance, resolve);
+  if (!bbox) return false;
+  const [llx, lly, urx, ury] = bbox;
+  return urx - llx > 0 && ury - lly > 0;
+}
+function calculateAppearancePlacement(rect, appearance, resolve) {
+  const [rx1, ry1, rx2, ry2] = rect;
+  const rectWidth = rx2 - rx1;
+  const rectHeight = ry2 - ry1;
+  const bounds = getTransformedBBox(appearance, resolve);
+  const scaleX = bounds.width !== 0 ? rectWidth / bounds.width : 1;
+  const scaleY = bounds.height !== 0 ? rectHeight / bounds.height : 1;
+  return new Matrix(scaleX, 0, 0, scaleY, rx1 - bounds.x * scaleX, ry1 - bounds.y * scaleY);
+}
+function getTransformedBBox(appearance, resolve) {
+  const [bx1, by1, bx2, by2] = getAppearanceBBox(appearance, resolve) ?? [
+    0,
+    0,
+    1,
+    1
+  ];
+  const matrix = getAppearanceMatrix(appearance, resolve);
+  if (matrix.isIdentity()) return {
+    x: bx1,
+    y: by1,
+    width: bx2 - bx1,
+    height: by2 - by1
+  };
+  const corners = [
+    matrix.transformPoint(bx1, by1),
+    matrix.transformPoint(bx2, by1),
+    matrix.transformPoint(bx2, by2),
+    matrix.transformPoint(bx1, by2)
+  ];
+  const xs = corners.map((p) => p.x);
+  const ys = corners.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(...xs) - minX,
+    height: Math.max(...ys) - minY
+  };
+}
+var INHERITABLE_PAGE_ATTRS = [
+  "Resources",
+  "MediaBox",
+  "CropBox",
+  "Rotate"
+];
+function* pageTreeAncestry(page, resolve) {
+  const visited = /* @__PURE__ */ new Set();
+  let node = page;
+  while (node && !visited.has(node)) {
+    visited.add(node);
+    yield node;
+    const parent = node.get("Parent", resolve);
+    node = parent instanceof PdfDict ? parent : null;
+  }
+}
+function getInheritedPageAttribute(page, name, resolve) {
+  for (const node of pageTreeAncestry(page, resolve)) {
+    const value = node.get(name);
+    if (value && value.type !== "null") return value;
+  }
+  return null;
+}
+function findInheritedPageAttribute(page, name, resolve, accept) {
+  for (const node of pageTreeAncestry(page, resolve)) {
+    const value = node.get(name, resolve);
+    if (!value) continue;
+    const result = accept(value);
+    if (result !== null) return result;
+  }
+  return null;
+}
+function getInheritedPageResources(page, resolve) {
+  return findInheritedPageAttribute(page, "Resources", resolve, (value) => value instanceof PdfDict ? value : null);
+}
+function getOrCreatePageResources(page, resolve) {
+  const own = page.get("Resources", resolve);
+  if (own instanceof PdfDict) return own;
+  const inherited = getInheritedPageResources(page, resolve);
+  const resources = inherited ? cloneResources(inherited) : new PdfDict();
+  page.set("Resources", resources);
+  return resources;
+}
+function uniqueResourceName(dict, prefix) {
+  let index = 0;
+  while (dict.has(`${prefix}${index}`)) index++;
+  return `${prefix}${index}`;
+}
+function addResource({ resources, category, ref, prefix, resolve }) {
+  let dict = resources.get(category, resolve);
+  if (!(dict instanceof PdfDict)) {
+    dict = new PdfDict();
+    resources.set(category, dict);
+  }
+  const existing = findResourceName(dict, ref);
+  if (existing !== null) return existing;
+  const name = uniqueResourceName(dict, prefix);
+  dict.set(name, ref);
+  return name;
+}
+function findResourceName(dict, ref) {
+  for (const [name, value] of dict) if (value instanceof PdfRef && value.objectNumber === ref.objectNumber && value.generation === ref.generation) return name.value;
+  return null;
+}
+function cloneResources(resources) {
+  const cloned = new PdfDict();
+  for (const [key2, value] of resources) cloned.set(key2, value.type === "dict" ? value.clone() : value);
+  return cloned;
+}
 var PDF_DOC_HIGH = {
   128: 8226,
   129: 8224,
@@ -33503,19 +33674,13 @@ var PDFAnnotation = class {
   * Annotation rectangle in page coordinates.
   */
   get rect() {
-    const arr = this.dict.getArray("Rect", this.registry.resolve.bind(this.registry));
-    if (!arr || arr.length < 4) return {
+    const resolve = this.registry.resolve.bind(this.registry);
+    const corners = parseRect(this.dict.get("Rect", resolve), resolve);
+    return corners ? rectToBounds(corners) : {
       x: 0,
       y: 0,
       width: 0,
       height: 0
-    };
-    const [x1, y1, x2, y2] = arr.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return {
-      x: Math.min(x1 ?? 0, x2 ?? 0),
-      y: Math.min(y1 ?? 0, y2 ?? 0),
-      width: Math.abs((x2 ?? 0) - (x1 ?? 0)),
-      height: Math.abs((y2 ?? 0) - (y1 ?? 0))
     };
   }
   /**
@@ -33725,14 +33890,12 @@ var PDFAnnotation = class {
   */
   setAppearance(type, stream) {
     let ap = this.dict.getDict("AP", this.registry.resolve.bind(this.registry));
-    if (ap instanceof PdfDict) {
-      const streamRef = this.registry.register(stream);
-      ap.set(type, streamRef);
-      this.markModified();
-      return;
+    if (!ap) {
+      ap = new PdfDict();
+      this.dict.set("AP", ap);
     }
-    ap = new PdfDict();
-    this.dict.set("AP", ap);
+    ap.set(type, this.registry.register(stream));
+    this.markModified();
   }
   /**
   * Mark the annotation as modified.
@@ -50096,37 +50259,30 @@ var WidgetAnnotation = class {
     this.registry = registry;
   }
   /**
-  * Annotation rectangle [x1, y1, x2, y2] in default user space.
+  * Annotation rectangle [llx, lly, urx, ury] in default user space.
   */
   get rect() {
-    const arr = this.dict.getArray("Rect");
-    if (!arr || arr.length < 4) return [
+    const resolve = this.registry.resolve.bind(this.registry);
+    return parseRect(this.dict.get("Rect", resolve), resolve) ?? [
       0,
       0,
       0,
       0
-    ];
-    const [x1, y1, x2, y2] = arr.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return [
-      x1 ?? 0,
-      y1 ?? 0,
-      x2 ?? 0,
-      y2 ?? 0
     ];
   }
   /**
   * Widget width in points.
   */
   get width() {
-    const [x1, , x2] = this.rect;
-    return Math.abs(x2 - x1);
+    const [llx, , urx] = this.rect;
+    return urx - llx;
   }
   /**
   * Widget height in points.
   */
   get height() {
-    const [, y1, , y2] = this.rect;
-    return Math.abs(y2 - y1);
+    const [, lly, , ury] = this.rect;
+    return ury - lly;
   }
   /**
   * Reference to the page containing this widget.
@@ -51526,19 +51682,9 @@ var FormFlattener = class {
     const pageDict = this.registry.resolve(pageRef);
     if (!(pageDict instanceof PdfDict)) return;
     const resolve = this.registry.resolve.bind(this.registry);
-    let resources = pageDict.getDict("Resources", resolve);
-    if (!resources) {
-      resources = new PdfDict();
-      pageDict.set("Resources", resources);
-    }
-    let xObjects = resources.getDict("XObject", resolve);
-    if (!xObjects) {
-      xObjects = new PdfDict();
-      resources.set("XObject", xObjects);
-    }
+    const resources = getOrCreatePageResources(pageDict, resolve);
     const content = new ContentStreamBuilder();
     const widgetRefs = /* @__PURE__ */ new Set();
-    let xObjectIndex = 0;
     let hasVisibleWidgets = false;
     for (const widget of widgets) {
       if (widget.ref) widgetRefs.add(`${widget.ref.objectNumber} ${widget.ref.generation}`);
@@ -51548,29 +51694,21 @@ var FormFlattener = class {
         this.registry.addWarning("Widget without appearance stream skipped during flatten");
         continue;
       }
-      if (!this.isVisibleAppearance(appearance)) continue;
+      if (!isVisibleAppearance(appearance, resolve)) continue;
       this.normalizeAppearanceStream(appearance);
-      const xObjectName = `FlatField${xObjectIndex++}`;
-      const appearanceRef = this.registry.register(appearance);
-      xObjects.set(xObjectName, appearanceRef);
-      const matrix = this.calculateTransformMatrix(widget, appearance);
+      const xObjectName = addResource({
+        resources,
+        category: "XObject",
+        ref: this.registry.getRef(appearance) ?? this.registry.register(appearance),
+        prefix: "FlatField",
+        resolve
+      });
+      const matrix = calculateAppearancePlacement(widget.rect, appearance, resolve);
       content.add(pushGraphicsState(), concatMatrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f), drawXObject(`/${xObjectName}`), popGraphicsState());
       hasVisibleWidgets = true;
     }
     if (hasVisibleWidgets && !content.isEmpty()) this.wrapAndAppendContent(pageDict, content.toBytes());
     this.removeAnnotations(pageDict, widgetRefs);
-  }
-  /**
-  * Check if appearance stream has valid dimensions.
-  * Per PDFBox: BBox must exist and have width/height > 0.
-  */
-  isVisibleAppearance(appearance) {
-    const bbox = appearance.getArray("BBox", this.registry.resolve.bind(this.registry));
-    if (!bbox || bbox.length < 4) return false;
-    const [x1, y1, x2, y2] = bbox.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    const width = Math.abs((x2 ?? 0) - (x1 ?? 0));
-    const height = Math.abs((y2 ?? 0) - (y1 ?? 0));
-    return width > 0 && height > 0;
   }
   /**
   * Wrap existing page content in q...Q and append new content.
@@ -51612,88 +51750,6 @@ var FormFlattener = class {
       if (item instanceof PdfRef) items.push(item);
     }
     return items;
-  }
-  /**
-  * Calculate transformation matrix to position appearance in widget rect.
-  *
-  * This follows PDFBox's approach:
-  * 1. The appearance stream may have its own Matrix (handling rotation)
-  * 2. We transform the BBox by the appearance Matrix to get "real" bounds
-  * 3. We calculate a simple translate+scale to fit in the annotation rect
-  *
-  * Rotation is handled by the appearance stream's Matrix, NOT by this transform.
-  */
-  calculateTransformMatrix(widget, appearance) {
-    const [rx1, ry1, rx2, ry2] = widget.rect;
-    const rectWidth = rx2 - rx1;
-    const rectHeight = ry2 - ry1;
-    const transformedBBox = this.getTransformedAppearanceBBox(appearance);
-    const scaleX = transformedBBox.width !== 0 ? rectWidth / transformedBBox.width : 1;
-    const scaleY = transformedBBox.height !== 0 ? rectHeight / transformedBBox.height : 1;
-    return new Matrix(scaleX, 0, 0, scaleY, rx1 - transformedBBox.x * scaleX, ry1 - transformedBBox.y * scaleY);
-  }
-  /**
-  * Get the appearance BBox transformed by the appearance's Matrix.
-  *
-  * The appearance stream may have a Matrix that transforms its coordinate
-  * system (e.g., for rotation). We need to transform the BBox corners
-  * by this matrix to get the "real" bounding box.
-  */
-  getTransformedAppearanceBBox(appearance) {
-    const [bx1, by1, bx2, by2] = this.getAppearanceBBox(appearance);
-    const matrix = this.getAppearanceMatrix(appearance);
-    if (matrix.isIdentity()) return {
-      x: bx1,
-      y: by1,
-      width: bx2 - bx1,
-      height: by2 - by1
-    };
-    const corners = [
-      matrix.transformPoint(bx1, by1),
-      matrix.transformPoint(bx2, by1),
-      matrix.transformPoint(bx2, by2),
-      matrix.transformPoint(bx1, by2)
-    ];
-    const xs = corners.map((p) => p.x);
-    const ys = corners.map((p) => p.y);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
-    return {
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY
-    };
-  }
-  /**
-  * Get the appearance stream's transformation matrix.
-  */
-  getAppearanceMatrix(appearance) {
-    const matrixArray = appearance.getArray("Matrix", this.registry.resolve.bind(this.registry));
-    if (!matrixArray || matrixArray.length < 6) return Matrix.identity();
-    const [a, b, c, d3, e, f] = matrixArray.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return new Matrix(a ?? 0, b ?? 0, c ?? 0, d3 ?? 0, e ?? 0, f ?? 0);
-  }
-  /**
-  * Get appearance BBox, with fallback.
-  */
-  getAppearanceBBox(appearance) {
-    const bbox = appearance.getArray("BBox", this.registry.resolve.bind(this.registry));
-    if (!bbox || bbox.length < 4) return [
-      0,
-      0,
-      1,
-      1
-    ];
-    const [x1, y1, x2, y2] = bbox.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return [
-      x1 ?? 0,
-      y1 ?? 0,
-      x2 ?? 0,
-      y2 ?? 0
-    ];
   }
   /**
   * Remove specific annotations from page.
@@ -54838,82 +54894,70 @@ var PDFPage = class PDFPage2 {
   * Get the MediaBox (page boundary).
   *
   * Returns the effective MediaBox, accounting for inheritance from parent pages.
-  * If no MediaBox is found, returns a default US Letter size.
+  * If no valid MediaBox is found, returns a default US Letter size.
   */
   getMediaBox() {
-    return this.getBox("MediaBox") ?? {
-      x: 0,
-      y: 0,
-      width: 612,
-      height: 792
-    };
+    return rectToBounds(this.getMediaBoxCorners());
   }
   /**
   * Get the CropBox (visible region).
   *
-  * Falls back to MediaBox if CropBox is not defined.
+  * Clipped to the MediaBox, falling back to it if missing or disjoint. This
+  * is the region viewers display, and what `width`/`height` measure.
   */
   getCropBox() {
-    return this.getBox("CropBox") ?? this.getMediaBox();
+    return rectToBounds(this.getClippedBox("CropBox") ?? this.getMediaBoxCorners());
   }
   /**
   * Get the BleedBox (printing bleed area).
   *
-  * Falls back to CropBox if BleedBox is not defined.
+  * Clipped to the MediaBox. Falls back to CropBox if BleedBox is not defined.
   */
   getBleedBox() {
-    return this.getBox("BleedBox") ?? this.getCropBox();
+    const box = this.getClippedBox("BleedBox");
+    return box ? rectToBounds(box) : this.getCropBox();
   }
   /**
   * Get the TrimBox (intended page dimensions after trimming).
   *
-  * Falls back to CropBox if TrimBox is not defined.
+  * Clipped to the MediaBox. Falls back to CropBox if TrimBox is not defined.
   */
   getTrimBox() {
-    return this.getBox("TrimBox") ?? this.getCropBox();
+    const box = this.getClippedBox("TrimBox");
+    return box ? rectToBounds(box) : this.getCropBox();
   }
   /**
   * Get the ArtBox (meaningful content area).
   *
-  * Falls back to CropBox if ArtBox is not defined.
+  * Clipped to the MediaBox. Falls back to CropBox if ArtBox is not defined.
   */
   getArtBox() {
-    return this.getBox("ArtBox") ?? this.getCropBox();
+    const box = this.getClippedBox("ArtBox");
+    return box ? rectToBounds(box) : this.getCropBox();
   }
   /**
-  * Page width in points (based on MediaBox).
+  * Page width in points (based on the CropBox).
   *
   * Accounts for page rotation - if rotated 90 or 270 degrees,
-  * returns the height of the MediaBox instead.
+  * returns the height of the CropBox instead.
   */
   get width() {
-    const box = this.getEffectiveBox();
+    const box = this.getCropBox();
     const rotation = this.rotation;
-    if (rotation === 90 || rotation === 270) return Math.abs(box.height);
-    return Math.abs(box.width);
+    if (rotation === 90 || rotation === 270) return box.height;
+    return box.width;
   }
   /**
-  * Page height in points (based on MediaBox).
+  * Page height in points (based on the CropBox).
   *
   * Accounts for page rotation - if rotated 90 or 270 degrees,
-  * returns the width of the MediaBox instead.
+  * returns the width of the CropBox instead.
   */
   get height() {
-    const box = this.getEffectiveBox();
+    const box = this.getCropBox();
     const rotation = this.rotation;
-    if (rotation === 90 || rotation === 270) return Math.abs(box.width);
-    return Math.abs(box.height);
-  }
-  /**
-  * Get the effective box for dimension calculations.
-  *
-  * Returns CropBox if it's smaller than MediaBox, otherwise MediaBox.
-  */
-  getEffectiveBox() {
-    const mediaBox = this.getMediaBox();
-    const cropBox = this.getCropBox();
-    if (cropBox.width < mediaBox.width || cropBox.height < mediaBox.height) return cropBox;
-    return mediaBox;
+    if (rotation === 90 || rotation === 270) return box.width;
+    return box.height;
   }
   /**
   * Whether the page is in landscape orientation.
@@ -54937,7 +54981,7 @@ var PDFPage = class PDFPage2 {
   * Page rotation in degrees (0, 90, 180, or 270).
   */
   get rotation() {
-    const rotate = this.dict.getNumber("Rotate", this.ctx.resolve.bind(this.ctx));
+    const rotate = findInheritedPageAttribute(this.dict, "Rotate", this.ctx.resolve.bind(this.ctx), (value) => value instanceof PdfNumber ? value : null);
     if (rotate) {
       const value = rotate.value % 360;
       if (value === 90 || value === -270) return 90;
@@ -54952,22 +54996,22 @@ var PDFPage = class PDFPage2 {
   * @param degrees - Rotation in degrees (must be 0, 90, 180, or 270)
   */
   setRotation(degrees2) {
-    if (degrees2 === 0) this.dict.delete("Rotate");
-    else this.dict.set("Rotate", PdfNumber.of(degrees2));
+    if (degrees2 !== 0) {
+      this.dict.set("Rotate", PdfNumber.of(degrees2));
+      return;
+    }
+    this.dict.delete("Rotate");
+    if (this.rotation !== 0) this.dict.set("Rotate", PdfNumber.of(0));
   }
   /**
-  * Get the page's Resources dictionary.
+  * Get the page's Resources dictionary, for adding entries.
   *
-  * If Resources is a reference, it's dereferenced.
-  * If Resources doesn't exist or is inherited from a parent,
-  * a new empty dict is created on this page.
+  * Inherited resources are copied onto this page first; if there are none,
+  * an empty dict is created. The dictionary may be shared with other pages,
+  * so never replace existing entries.
   */
   getResources() {
-    let resources = this.dict.get("Resources", this.ctx.resolve.bind(this.ctx));
-    if (resources instanceof PdfDict) return resources;
-    resources = new PdfDict();
-    this.dict.set("Resources", resources);
-    return resources;
+    return getOrCreatePageResources(this.dict, this.ctx.resolve.bind(this.ctx));
   }
   /**
   * Draw an embedded page onto this page.
@@ -56376,27 +56420,13 @@ var PDFPage = class PDFPage2 {
   * Returns the name assigned to the XObject.
   */
   addXObjectResource(ref) {
-    const resources = this.getResources();
-    let xobjects = resources.get("XObject", this.ctx.resolve.bind(this.ctx));
-    if (!(xobjects instanceof PdfDict)) {
-      xobjects = new PdfDict();
-      resources.set("XObject", xobjects);
-    }
-    const name = this.generateUniqueName(xobjects, "Fm");
-    xobjects.set(name, ref);
-    return name;
-  }
-  /**
-  * Generate a unique name not already in the dictionary.
-  */
-  generateUniqueName(dict, prefix) {
-    let counter = 0;
-    let name = `${prefix}${counter}`;
-    while (dict.has(name)) {
-      counter++;
-      name = `${prefix}${counter}`;
-    }
-    return name;
+    return addResource({
+      resources: this.getResources(),
+      category: "XObject",
+      ref,
+      prefix: "Fm",
+      resolve: this.ctx.resolve.bind(this.ctx)
+    });
   }
   /**
   * Register a resource reference in a resource subdictionary.
@@ -56411,18 +56441,13 @@ var PDFPage = class PDFPage2 {
   registerResource(ref, resourceType, prefix) {
     const cachedName = this._resourceCache.get(ref);
     if (cachedName) return cachedName;
-    const resources = this.getResources();
-    let subdict = resources.get(resourceType, this.ctx.resolve.bind(this.ctx));
-    if (!(subdict instanceof PdfDict)) {
-      subdict = new PdfDict();
-      resources.set(resourceType, subdict);
-    }
-    for (const [existingName, value] of subdict) if (value instanceof PdfRef && value.objectNumber === ref.objectNumber && value.generation === ref.generation) {
-      this._resourceCache.set(ref, existingName.value);
-      return existingName.value;
-    }
-    const name = this.generateUniqueName(subdict, prefix);
-    subdict.set(name, ref);
+    const name = addResource({
+      resources: this.getResources(),
+      category: resourceType,
+      ref,
+      prefix,
+      resolve: this.ctx.resolve.bind(this.ctx)
+    });
     this._resourceCache.set(ref, name);
     return name;
   }
@@ -56538,23 +56563,37 @@ ${content}` : concatBytes2([new Uint8Array([10]), content]);
     }
     if (existingContents !== void 0) this.dict.set("Contents", new PdfArray([existingContents, newContent]));
   }
+  getMediaBoxCorners() {
+    return this.getBox("MediaBox") ?? [
+      0,
+      0,
+      612,
+      792
+    ];
+  }
   /**
-  * Get a box (MediaBox, CropBox, etc.) from the page dictionary.
+  * PDF 32000-1 §14.11.2: boxes extending beyond the media box "are effectively
+  * reduced to their intersection with the media box".
+  */
+  getClippedBox(name) {
+    const box = this.getBox(name);
+    return box ? intersectRect(box, this.getMediaBoxCorners()) : null;
+  }
+  /**
+  * Only MediaBox and CropBox are inheritable (PDF 1.7 Table 30). Malformed and
+  * zero-area boxes are ignored, as in pdf.js.
   */
   getBox(name) {
-    const box = this.dict.get(name, this.ctx.resolve.bind(this.ctx));
-    if (!(box instanceof PdfArray) || box.length < 4) return null;
-    const x1 = box.at(0);
-    const y1 = box.at(1);
-    const x2 = box.at(2);
-    const y2 = box.at(3);
-    if (!(x1 instanceof PdfNumber) || !(y1 instanceof PdfNumber) || !(x2 instanceof PdfNumber) || !(y2 instanceof PdfNumber)) return null;
-    return {
-      x: x1.value,
-      y: y1.value,
-      width: x2.value,
-      height: y2.value
+    const resolve = this.ctx.resolve.bind(this.ctx);
+    const accept = (value2) => {
+      const corners = parseRect(value2, resolve);
+      if (!corners) return null;
+      const [llx, lly, urx, ury] = corners;
+      return urx > llx && ury > lly ? corners : null;
     };
+    if (name === "MediaBox" || name === "CropBox") return findInheritedPageAttribute(this.dict, name, resolve, accept);
+    const value = this.dict.get(name, resolve);
+    return value ? accept(value) : null;
   }
   /**
   * Create and register a graphics state, returning its resource name.
@@ -56608,14 +56647,14 @@ ${content}` : concatBytes2([new Uint8Array([10]), content]);
         Subtype: PdfName.of("Type1"),
         BaseFont: PdfName.of(font)
       });
-      const fontName = this.generateUniqueName(fonts, "F");
+      const fontName = uniqueResourceName(fonts, "F");
       fonts.set(fontName, fontDict);
       return fontName;
     }
     if (font instanceof EmbeddedFont) {
       const fontRef = this.ctx.getFontRef(font);
       for (const [existingName, value] of fonts) if (value instanceof PdfRef && value.objectNumber === fontRef.objectNumber && value.generation === fontRef.generation) return existingName.value;
-      const fontName = this.generateUniqueName(fonts, "F");
+      const fontName = uniqueResourceName(fonts, "F");
       fonts.set(fontName, fontRef);
       return fontName;
     }
@@ -56736,21 +56775,12 @@ ${content}` : concatBytes2([new Uint8Array([10]), content]);
   /**
   * Resolve the Resources dictionary, walking up the page tree if needed.
   *
-  * PDF pages can inherit Resources from parent Pages nodes (see PDF spec 7.7.3.4).
-  * This method checks the page first, then walks up the Parent chain.
+  * Unlike {@link getResources}, this never modifies the page.
+  *
+  * @internal Used by `PDF.embedPage()` and text extraction.
   */
   resolveInheritedResources() {
-    let currentDict = this.dict;
-    const visited = /* @__PURE__ */ new Set();
-    while (currentDict && !visited.has(currentDict)) {
-      visited.add(currentDict);
-      const resources = currentDict.get("Resources", this.ctx.resolve.bind(this.ctx));
-      if (resources instanceof PdfDict) return resources;
-      const parent = currentDict.get("Parent", this.ctx.resolve.bind(this.ctx));
-      if (parent instanceof PdfDict) currentDict = parent;
-      else break;
-    }
-    return null;
+    return getInheritedPageResources(this.dict, this.ctx.resolve.bind(this.ctx));
   }
 };
 var PdfNull = class PdfNull2 {
@@ -57102,21 +57132,12 @@ var AnnotationFlattener = class {
   * @returns Number of annotations flattened
   */
   flattenPage(pageDict, options = {}) {
-    let annots = pageDict.getArray("Annots", this.registry.resolve.bind(this.registry));
+    const resolve = this.registry.resolve.bind(this.registry);
+    let annots = pageDict.getArray("Annots", resolve);
     if (!annots || annots.length === 0) return 0;
-    let resources = pageDict.get("Resources", this.registry.resolve.bind(this.registry));
-    if (!(resources instanceof PdfDict)) {
-      resources = new PdfDict();
-      pageDict.set("Resources", resources);
-    }
-    let xObjects = resources.get("XObject", this.registry.resolve.bind(this.registry));
-    if (!(xObjects instanceof PdfDict)) {
-      xObjects = new PdfDict();
-      resources.set("XObject", xObjects);
-    }
+    const resources = getOrCreatePageResources(pageDict, resolve);
     const content = new ContentStreamBuilder();
     const refsToRemove = /* @__PURE__ */ new Set();
-    let xObjectIndex = 0;
     let flattenedCount = 0;
     for (let i = 0; i < annots.length; i++) {
       let entry = annots.at(i);
@@ -57158,7 +57179,7 @@ var AnnotationFlattener = class {
         }
         continue;
       }
-      if (!this.isVisibleAppearance(appearance)) {
+      if (!isVisibleAppearance(appearance, resolve)) {
         if (annotRef) {
           refsToRemove.add(`${annotRef.objectNumber} ${annotRef.generation}`);
           this.markPopupForRemoval(annotDict, refsToRemove);
@@ -57166,12 +57187,19 @@ var AnnotationFlattener = class {
         continue;
       }
       this.normalizeAppearanceStream(appearance);
-      const xObjectName = `FlatAnnot${xObjectIndex++}`;
-      let appearanceRef = this.registry.getRef(appearance);
-      if (!appearanceRef) appearanceRef = this.registry.register(appearance);
-      xObjects.set(xObjectName, appearanceRef);
-      const rect = this.getAnnotationRect(annotDict);
-      const matrix = this.calculateTransformMatrix(rect, appearance);
+      const xObjectName = addResource({
+        resources,
+        category: "XObject",
+        ref: this.registry.getRef(appearance) ?? this.registry.register(appearance),
+        prefix: "FlatAnnot",
+        resolve
+      });
+      const matrix = calculateAppearancePlacement(parseRect(annotDict.get("Rect", resolve), resolve) ?? [
+        0,
+        0,
+        1,
+        1
+      ], appearance, resolve);
       content.add(pushGraphicsState(), concatMatrix(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f), drawXObject(`/${xObjectName}`), popGraphicsState());
       flattenedCount++;
       if (annotRef) {
@@ -57239,107 +57267,6 @@ var AnnotationFlattener = class {
   markPopupForRemoval(annotDict, refsToRemove) {
     const popup = annotDict.get("Popup");
     if (popup instanceof PdfRef) refsToRemove.add(`${popup.objectNumber} ${popup.generation}`);
-  }
-  /**
-  * Get annotation rectangle as [x1, y1, x2, y2].
-  */
-  getAnnotationRect(annotDict) {
-    const rect = annotDict.getArray("Rect", this.registry.resolve.bind(this.registry));
-    if (!rect || rect.length < 4) return [
-      0,
-      0,
-      1,
-      1
-    ];
-    const [x1, y1, x2, y2] = rect.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return [
-      x1,
-      y1,
-      x2,
-      y2
-    ];
-  }
-  /**
-  * Calculate transformation matrix to position appearance in annotation rect.
-  */
-  calculateTransformMatrix(rect, appearance) {
-    const [rx1, ry1, rx2, ry2] = rect;
-    const rectWidth = rx2 - rx1;
-    const rectHeight = ry2 - ry1;
-    const transformedBBox = this.getTransformedAppearanceBBox(appearance);
-    const scaleX = transformedBBox.width !== 0 ? rectWidth / transformedBBox.width : 1;
-    const scaleY = transformedBBox.height !== 0 ? rectHeight / transformedBBox.height : 1;
-    return new Matrix(scaleX, 0, 0, scaleY, rx1 - transformedBBox.x * scaleX, ry1 - transformedBBox.y * scaleY);
-  }
-  /**
-  * Get the appearance BBox transformed by the appearance's Matrix.
-  */
-  getTransformedAppearanceBBox(appearance) {
-    const [bx1, by1, bx2, by2] = this.getAppearanceBBox(appearance);
-    const matrix = this.getAppearanceMatrix(appearance);
-    if (matrix.isIdentity()) return {
-      x: bx1,
-      y: by1,
-      width: bx2 - bx1,
-      height: by2 - by1
-    };
-    const corners = [
-      matrix.transformPoint(bx1, by1),
-      matrix.transformPoint(bx2, by1),
-      matrix.transformPoint(bx2, by2),
-      matrix.transformPoint(bx1, by2)
-    ];
-    const xs = corners.map((p) => p.x);
-    const ys = corners.map((p) => p.y);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
-    return {
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY
-    };
-  }
-  /**
-  * Get appearance BBox, with fallback.
-  */
-  getAppearanceBBox(appearance) {
-    const bbox = appearance.getArray("BBox", this.registry.resolve.bind(this.registry));
-    if (!bbox || bbox.length < 4) return [
-      0,
-      0,
-      1,
-      1
-    ];
-    const [x1, y1, x2, y2] = bbox.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return [
-      x1 ?? 0,
-      y1 ?? 0,
-      x2 ?? 0,
-      y2 ?? 0
-    ];
-  }
-  /**
-  * Get the appearance stream's transformation matrix.
-  */
-  getAppearanceMatrix(appearance) {
-    const matrixArray = appearance.getArray("Matrix", this.registry.resolve.bind(this.registry));
-    if (!matrixArray || matrixArray.length < 6) return Matrix.identity();
-    const [a, b, c, d3, e, f] = matrixArray.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    return new Matrix(a ?? 0, b ?? 0, c ?? 0, d3 ?? 0, e ?? 0, f ?? 0);
-  }
-  /**
-  * Check if appearance stream has valid dimensions.
-  */
-  isVisibleAppearance(appearance) {
-    const bbox = appearance.getArray("BBox", this.registry.resolve.bind(this.registry));
-    if (!bbox || bbox.length < 4) return false;
-    const [x1, y1, x2, y2] = bbox.toArray().map((item) => item instanceof PdfNumber ? item.value : 0);
-    const width = Math.abs((x2 ?? 0) - (x1 ?? 0));
-    const height = Math.abs((y2 ?? 0) - (y1 ?? 0));
-    return width > 0 && height > 0;
   }
   /**
   * Normalize an appearance stream to ensure it has required XObject Form entries.
@@ -57470,12 +57397,6 @@ function isLinearizationDict(dict) {
   const linearized = dict.getNumber("Linearized");
   return linearized !== void 0 && linearized.value === 1;
 }
-var INHERITABLE_PAGE_ATTRS = [
-  "Resources",
-  "MediaBox",
-  "CropBox",
-  "Rotate"
-];
 var ObjectCopier = class {
   source;
   dest;
@@ -57507,7 +57428,7 @@ var ObjectCopier = class {
     if (!(srcPage instanceof PdfDict)) throw new Error(`Page object not found or not a dictionary: ${srcPageRef.objectNumber} ${srcPageRef.generation} R`);
     const cloned = srcPage.clone();
     for (const key2 of INHERITABLE_PAGE_ATTRS) if (!cloned.has(key2)) {
-      const inherited = this.getInheritedAttribute(srcPage, key2);
+      const inherited = getInheritedPageAttribute(srcPage, key2, (ref) => this.source.getObject(ref));
       if (inherited) {
         const copied = this.copyObject(inherited);
         cloned.set(key2, copied);
@@ -57696,25 +57617,6 @@ var ObjectCopier = class {
       name,
       params: params[i]
     }));
-  }
-  /**
-  * Walk up the page tree to find an inherited attribute.
-  */
-  getInheritedAttribute(page, key2) {
-    let current = page;
-    const visited = /* @__PURE__ */ new Set();
-    while (current) {
-      const value = current.get(key2);
-      if (value) return value;
-      const parentRef = current.getRef("Parent");
-      if (!parentRef) break;
-      const refKey2 = `${parentRef.objectNumber}:${parentRef.generation}`;
-      if (visited.has(refKey2)) break;
-      visited.add(refKey2);
-      const parent = this.source.getObject(parentRef);
-      current = parent instanceof PdfDict ? parent : null;
-    }
-    return null;
   }
 };
 var ObjectRegistry = class {
@@ -62189,7 +62091,7 @@ var PDFContext = class {
 var PDFEmbeddedPage = class {
   /** Reference to the Form XObject stream */
   ref;
-  /** Original page bounding box */
+  /** Embedded region of the original page (its CropBox) */
   box;
   /** Page width in points (rotation-adjusted) */
   width;
@@ -69335,6 +69237,8 @@ var PDF = class PDF2 {
   * `page.drawPage()`. This is useful for watermarks, letterheads,
   * backgrounds, and page overlays.
   *
+  * The visible region of the page (its CropBox) is embedded.
+  *
   * @param source - The source PDF document
   * @param pageIndex - The page index to embed (0-based)
   * @returns A PDFEmbeddedPage that can be drawn with page.drawPage()
@@ -69356,26 +69260,26 @@ var PDF = class PDF2 {
     if (!srcPage) throw new RangeError(`Page index ${pageIndex} out of bounds`);
     const contentData = this.getPageContentData(source, srcPage);
     const copier = new ObjectCopier(source, this, { includeAnnotations: false });
-    const srcResources = srcPage.dict.getDict("Resources", source.getObject.bind(source));
+    const srcResources = srcPage.resolveInheritedResources();
     let resources;
     if (srcResources) {
       const copied = copier.copyObject(srcResources);
       resources = copied instanceof PdfDict ? copied : new PdfDict();
     } else resources = new PdfDict();
-    const mediaBox = srcPage.getMediaBox();
+    const box = srcPage.getCropBox();
     const formXObject = PdfStream.fromDict({
       Type: PdfName.of("XObject"),
       Subtype: PdfName.of("Form"),
       FormType: PdfNumber.of(1),
       BBox: new PdfArray([
-        PdfNumber.of(mediaBox.x),
-        PdfNumber.of(mediaBox.y),
-        PdfNumber.of(mediaBox.x + mediaBox.width),
-        PdfNumber.of(mediaBox.y + mediaBox.height)
+        PdfNumber.of(box.x),
+        PdfNumber.of(box.y),
+        PdfNumber.of(box.x + box.width),
+        PdfNumber.of(box.y + box.height)
       ]),
       Resources: resources
     }, contentData);
-    return new PDFEmbeddedPage(this.register(formXObject), mediaBox, srcPage.width, srcPage.height);
+    return new PDFEmbeddedPage(this.register(formXObject), box, srcPage.width, srcPage.height);
   }
   /**
   * Get the concatenated content stream data from a page.
